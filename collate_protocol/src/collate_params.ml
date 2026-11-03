@@ -40,10 +40,10 @@ module Stable = struct
           match t with
           | Set_to_all_rows -> Set_to_all_rows
           | Set_to_from k -> Set_to_from (f_key k)
-          | Set_to_to k -> Set_to_from (f_key k)
+          | Set_to_to k -> Set_to_to (f_key k)
           | Set_to_between (from, to_) -> Set_to_between (f_key from, f_key to_)
           | Diff_from k -> Diff_from (f_key_diff k)
-          | Diff_to k -> Diff_from (f_key_diff k)
+          | Diff_to k -> Diff_to (f_key_diff k)
           | Diff_between tuple_diff ->
             let l =
               (tuple_diff

@@ -97,9 +97,11 @@ let do_collate_and_fold
         ~max_size:order_filter_range_cache_size
     in
     Incr_map_collate.With_caching.collate_and_fold__sort_first
-      ~filter_to_predicate:Filter.to_predicate
+      ~filter:
+        (Incr_map_collate.With_caching.Filter.create
+           ~filter_equal:Filter.equal
+           ~filter_to_predicate:Filter.to_predicate)
       ~order_to_compare:Order.to_compare
-      ~filter_equal:Filter.equal
       ~order_equal:Order.equal
       ~range_memoize_bucket_size:1
       ~order_cache_params
@@ -111,9 +113,12 @@ let do_collate_and_fold
   in
   let without_caching =
     Incr_map_collate.collate_and_fold
-      ~filter_to_predicate:Filter.to_predicate
+      ~filter:
+        (Incr_map_collate.Filter.by_predicate
+           ~filter_equal:Filter.equal
+           ~filter_to_predicate:Filter.to_predicate
+           ())
       ~order_to_compare:Order.to_compare
-      ~filter_equal:Filter.equal
       ~order_equal:Order.equal
       ~fold
       input

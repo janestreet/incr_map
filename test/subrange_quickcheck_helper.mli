@@ -6,7 +6,7 @@ open Import
 module Key = Int
 module Value = Int
 
-type map = Value.t Key.Map.t [@@deriving sexp_of, compare]
+type map = Value.t Key.Map.t [@@deriving sexp_of, compare ~localize]
 
 type map_op =
   [ `Add_nearby of Key.t * Value.t

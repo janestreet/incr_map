@@ -119,7 +119,9 @@ module type Collated = sig
       module type Concrete = Concrete with type ('k, 'v) parametrized = ('k, 'v) t
 
       module%template
-        [@modality p = (nonportable, portable)] Make_concrete
+        [@modality p = (nonportable, portable)]
+        (Make_concrete
+        @@ nonportable)
           (Key : sig
            @@ p
              include Bin_comp_sexp

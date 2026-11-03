@@ -291,7 +291,7 @@ let%expect_test "re-linking lookup nodes that become necessary after being remov
   (* re-observe a and correctly receive the new value *)
   require_equal
     (module struct
-      type t = int option [@@deriving sexp_of, equal]
+      type t = int option [@@deriving sexp_of, equal ~localize]
     end)
     (Incr.Observer.value_exn observer_a_2)
     (direct_lookup key_a);

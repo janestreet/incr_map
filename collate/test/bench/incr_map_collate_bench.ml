@@ -59,10 +59,13 @@ let fresh_test ~map_len ~collate ~operation_order =
   let res =
     let%bind.Incr _count = Incr.Var.watch count_var in
     Incr_map_collate.collate
-      ~operation_order
-      ~filter_to_predicate:Filter.to_predicate
+      ~filter:
+        (Incr_map_collate.Filter.by_predicate
+           ~operation_order
+           ~filter_equal:Filter.equal
+           ~filter_to_predicate:Filter.to_predicate
+           ())
       ~order_to_compare:Order.to_compare
-      ~filter_equal:Filter.equal
       ~order_equal:Order.equal
       (Incr.Var.watch map_var)
       (Incr.Var.watch collate_var)
@@ -82,10 +85,13 @@ let change_filter_test ~map_len ~(collate : _ Collate_params.t) ~operation_order
   let orig_filter = collate.filter in
   let res =
     Incr_map_collate.collate
-      ~operation_order
-      ~filter_to_predicate:Filter.to_predicate
+      ~filter:
+        (Incr_map_collate.Filter.by_predicate
+           ~operation_order
+           ~filter_equal:Filter.equal
+           ~filter_to_predicate:Filter.to_predicate
+           ())
       ~order_to_compare:Order.to_compare
-      ~filter_equal:Filter.equal
       ~order_equal:Order.equal
       (Incr.Var.watch map_var)
       (Incr.Var.watch collate_var)
@@ -112,8 +118,11 @@ let incr_test ~map_len ~diff_len ~collate =
   let res =
     Incr_map_collate.collate
       ~order_to_compare:Order.to_compare
-      ~filter_to_predicate:Filter.to_predicate
-      ~filter_equal:Filter.equal
+      ~filter:
+        (Incr_map_collate.Filter.by_predicate
+           ~filter_equal:Filter.equal
+           ~filter_to_predicate:Filter.to_predicate
+           ())
       ~order_equal:Order.equal
       (Incr.Var.watch map_var)
       (Incr.Var.watch collate_var)

@@ -115,7 +115,7 @@ type data =
   | F of bool
   | G of bool
   | H of bool
-[@@deriving sexp, compare]
+[@@deriving sexp, compare ~localize]
 
 let%expect_test "check filter_mapi' against actual filter_mapi" =
   let input_var = Incr.Var.create Int.Map.empty in

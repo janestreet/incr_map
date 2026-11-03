@@ -6,7 +6,7 @@ module Odd_or_even = struct
     type t =
       | Even
       | Odd
-    [@@deriving sexp_of, compare, equal]
+    [@@deriving sexp_of, compare ~localize, equal ~localize]
   end
 
   include T

@@ -1364,6 +1364,6 @@ module type Incr_map = sig @@ portable
        and type ('k, 'v, 'cmp) Lookup.t = ('k, 'v, 'cmp, state_witness) Lookup.t
   end
 
-  module Make (Incr : Incremental.S) :
+  module (Make @@ nonportable) (Incr : Incremental.S) :
     S with type state_witness := Incr.state_witness and module Incr := Incr
 end

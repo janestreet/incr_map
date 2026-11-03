@@ -89,7 +89,7 @@ module%test [@name "random tests"] _ = struct
     | Add of 'a
     | Remove of 'a
     | Update of 'a * 'a
-  [@@deriving sexp, compare]
+  [@@deriving sexp, compare ~localize]
 
   let add ~key ~data map = Map.add_multi map ~key ~data:(Add data)
 

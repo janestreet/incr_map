@@ -18,6 +18,7 @@ module Test_instrument = Test_instrument
 module Test_join = Test_join
 module Test_keys = Test_keys
 module Test_lookup = Test_lookup
+module Test_lookup_duplicates = Test_lookup_duplicates
 module Test_mapping = Test_mapping
 module Test_merge = Test_merge
 module Test_observe_changes_exn = Test_observe_changes_exn

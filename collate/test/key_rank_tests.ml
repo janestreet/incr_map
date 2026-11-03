@@ -36,9 +36,12 @@ let setup_test () =
   in
   let t =
     Incr_map_collate.collate
-      ~filter_equal:phys_equal
+      ~filter:
+        (Incr_map_collate.Filter.by_predicate
+           ~filter_equal:phys_equal
+           ~filter_to_predicate:(fun f -> Some f)
+           ())
       ~order_equal:phys_equal
-      ~filter_to_predicate:(fun f -> Some f)
       ~order_to_compare:Fn.id
       (Incr.Var.watch data_var)
       (Incr.Var.watch collate_var)

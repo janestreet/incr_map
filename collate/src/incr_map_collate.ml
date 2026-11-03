@@ -135,6 +135,31 @@ end
 
 module Key_rank = Incr_collated_map.Key_rank
 
+module Filter = struct
+  module Predicate = struct
+    type ('k, 'v, 'filter) t =
+      { filter_equal : 'filter -> 'filter -> bool
+      ; filter_to_predicate : 'filter -> (key:'k -> data:'v -> bool) option
+      }
+
+    let create ~filter_equal ~filter_to_predicate = { filter_equal; filter_to_predicate }
+  end
+
+  type ('k, 'v, 'filter, 'cmp, 'w) t =
+    | By_predicate of
+        { operation_order : [ `Filter_first | `Sort_first ]
+        ; predicate : ('k, 'v, 'filter) Predicate.t
+        }
+    | Precomputed_subset of (('k, 'v, 'cmp) Map.t, 'w) Incremental.t
+
+  let by_predicate ?(operation_order = `Sort_first) ~filter_equal ~filter_to_predicate () =
+    let predicate = Predicate.create ~filter_equal ~filter_to_predicate in
+    By_predicate { operation_order; predicate }
+  ;;
+
+  let by_precomputed_subset rows = Precomputed_subset rows
+end
+
 module Fold_params = struct
   type ('k, 'v, 'acc) t =
     { init : 'acc
@@ -237,6 +262,8 @@ let do_fold
 let do_sort
   (type k v cmp custom_cmp w)
   ~instrumentation
+  ~(initial_sort :
+      compare:((k * v) * v -> (k * v) * v -> int) -> ((k * v) * v) array -> unit)
   (data : ((k, v, cmp) Map.t, w) Incremental.t)
   ~(map_comparator : (k, cmp) Comparator.t)
   ~(custom_comparator : (k * v, custom_cmp) Comparator.t option)
@@ -271,13 +298,82 @@ let do_sort
             Map.iteri new_in ~f:(fun ~key ~data ->
               arr.(!idx) <- (key, data), data;
               incr idx);
-            Array.sort arr ~compare:compare_ignoring_second;
+            initial_sort ~compare:compare_ignoring_second arr;
             Map.Using_comparator.of_sorted_array_unchecked
               ~comparator:custom_comparator
               arr)
         data
     in
     Sorted (sorted, map_comparator)
+;;
+
+let do_filter_by_filtered_rows
+  (type k v cmp w)
+  ~instrumentation
+  (sorted : (k, v, cmp, w) Incr_collated_map.t)
+  ~(filtered_rows : ((k, v, cmp) Map.t, w) Incremental.t)
+  : (k, v, cmp, w) Incr_collated_map.t
+  =
+  match sorted with
+  | Original _ -> Original filtered_rows
+  | Sorted (sorted_rows, key_comparator) ->
+    let old = ref None in
+    let sorted_filtered_rows =
+      let%map sorted_rows and filtered_rows in
+      let comparator = Map.comparator sorted_rows in
+      let rebuild () =
+        match Map.min_elt sorted_rows with
+        | None -> Map.Using_comparator.empty ~comparator
+        | Some first ->
+          let selected = Array.create ~len:(Map.length filtered_rows) first in
+          let selected_count = ref 0 in
+          Map.iteri sorted_rows ~f:(fun ~key:((key, _) as sort_key) ~data ->
+            if Map.mem filtered_rows key
+            then (
+              selected.(!selected_count) <- sort_key, data;
+              incr selected_count));
+          if !selected_count <> Array.length selected
+          then
+            raise_s
+              [%message
+                "precomputed subset is not a subset of the input data"
+                  (Map.length filtered_rows : int)
+                  (!selected_count : int)];
+          Map.Using_comparator.of_sorted_array_unchecked ~comparator selected
+      in
+      let apply_change output (key, change) =
+        match change with
+        | `Left old_data -> Map.remove output (key, old_data)
+        | `Right new_data -> Map.set output ~key:(key, new_data) ~data:new_data
+        | `Unequal (old_data, new_data) ->
+          let old_sort_key = key, old_data in
+          let new_sort_key = key, new_data in
+          if Comparator.compare comparator old_sort_key new_sort_key = 0
+          then Map.set output ~key:new_sort_key ~data:new_data
+          else Map.remove output old_sort_key |> Map.set ~key:new_sort_key ~data:new_data
+      in
+      let compute () =
+        match !old with
+        | None -> rebuild ()
+        | Some (old_filtered_rows, old_output) ->
+          let patch_budget = Int.max 1 (Map.length sorted_rows / 8) in
+          let changes =
+            Map.symmetric_diff old_filtered_rows filtered_rows ~data_equal:phys_equal
+            |> fun changes -> Sequence.take changes (patch_budget + 1) |> Sequence.to_list
+          in
+          if List.length changes > patch_budget
+          then rebuild ()
+          else List.fold changes ~init:old_output ~f:apply_change
+      in
+      let output =
+        match (instrumentation : Incr_map.Instrumentation.t option) with
+        | None -> compute ()
+        | Some { f } -> f compute
+      in
+      old := Some (filtered_rows, output);
+      output
+    in
+    Sorted (sorted_filtered_rows, key_comparator)
 ;;
 
 module Which_range = struct
@@ -368,12 +464,29 @@ let with_cutoff incr ~equal =
   incr
 ;;
 
-let do_to_pos_map (type k v cmp w) (data : (k, v, cmp, w) Incr_collated_map.t) =
+let do_to_pos_map
+  (type k v cmp w)
+  ~rebuild_when_mostly_changed
+  (data : (k, v, cmp, w) Incr_collated_map.t)
+  =
   match data with
   | Original data ->
-    Opaque_map.erase_key_incrementally data ~get:(fun ~key ~data -> key, data)
+    if rebuild_when_mostly_changed
+    then
+      Opaque_map.erase_key_incrementally
+        ~rebuild_when_mostly_changed:true
+        data
+        ~get:(fun ~key ~data -> key, data)
+    else Opaque_map.erase_key_incrementally data ~get:(fun ~key ~data -> key, data)
   | Sorted (data, _key_cmp) ->
-    Opaque_map.erase_key_incrementally data ~get:(fun ~key:(k, _v1) ~data:v2 -> k, v2)
+    if rebuild_when_mostly_changed
+    then
+      Opaque_map.erase_key_incrementally
+        ~rebuild_when_mostly_changed:true
+        data
+        ~get:(fun ~key:(k, _v1) ~data:v2 -> k, v2)
+    else
+      Opaque_map.erase_key_incrementally data ~get:(fun ~key:(k, _v1) ~data:v2 -> k, v2)
 ;;
 
 type ('k, 'v, 'cmp, 'fold_result, 'w) t =
@@ -510,6 +623,7 @@ let do_range_restrict
   ~widen_range_by
   ~key_to_rank_instrumentation
   ~subrange_by_rank_instrumentation
+  ~rebuild_when_mostly_changed
   =
   let num_filtered_rows = Incr_collated_map.length data in
   let key_rank = Incr_collated_map.key_rank data in
@@ -561,7 +675,7 @@ let do_range_restrict
       data
       ~rank_range:combined_range_for_selecting
   in
-  let data = do_to_pos_map data in
+  let data = do_to_pos_map ~rebuild_when_mostly_changed data in
   let collated =
     let%mapn data
     and num_unfiltered_rows = orig_data >>| Map.length
@@ -604,10 +718,14 @@ end
 
 let collate_and_maybe_fold
   (type k v cmp filter order w fold_result)
-  ?(operation_order = `Sort_first)
-  ~filter_equal
+  ?(initial_sort :
+      (order
+       -> compare:((k * v) * v -> (k * v) * v -> int)
+       -> ((k * v) * v) array
+       -> unit)
+        option)
+  ~filter:(filter_strategy : (k, v, filter, cmp, w) Filter.t)
   ~order_equal
-  ~(filter_to_predicate : filter -> _)
   ~(order_to_compare : order -> _)
   ~(fold_action : (k, v, fold_result) Fold_action.t)
   ~(instrumentation : Instrumentation.t option)
@@ -615,6 +733,11 @@ let collate_and_maybe_fold
   (collate : ((k, filter, order) Collate_params.t, w) Incremental.t)
   : (k, v, cmp, fold_result, w) t
   =
+  let initial_sort_for order =
+    match initial_sort with
+    | None -> fun ~compare arr -> Array.sort arr ~compare
+    | Some initial_sort -> initial_sort order
+  in
   let%pattern_bind.Option { key_to_rank = key_to_rank_instrumentation
                           ; subrange_by_rank = subrange_by_rank_instrumentation
                           ; filter = filter_instrumentation
@@ -628,98 +751,113 @@ let collate_and_maybe_fold
   let%pattern_bind (collated, key_rank), fold_result =
     let%bind map_comparator = Incremental.freeze (data >>| Map.comparator) in
     let%pattern_bind { key_range; rank_range; filter; order; widen_range_by } = collate in
-    let filter = with_cutoff filter ~equal:filter_equal in
     let order = with_cutoff order ~equal:order_equal in
     let orig_data = data in
-    match operation_order with
-    | `Filter_first ->
-      let%bind filter in
-      let predicate = filter_to_predicate filter in
-      let data = do_filter ~instrumentation:filter_instrumentation data ~predicate in
-      let fold_result =
-        do_fold
-          ~instrumentation:fold_instrumentation
-          (Original data)
-          ~incremental_state
-          ~in_scope:(fun f -> f ())
-          ~fold_action
-      in
+    let collate_sort_first ~with_filtered_rows ~rebuild_when_mostly_changed =
       let%bind order in
       let compare = order_to_compare order in
       let (T custom_comparator) = comparator_of_compare ~map_comparator compare in
-      let data =
+      let sorted =
         do_sort
           ~instrumentation:sort_instrumentation
+          ~initial_sort:(initial_sort_for order)
           data
           ~map_comparator
           ~custom_comparator
       in
-      let%mapn out =
-        do_range_restrict
-          ~key_to_rank_instrumentation
-          ~subrange_by_rank_instrumentation
-          orig_data
-          data
-          ~which_key_range:key_range
-          ~which_rank_range:rank_range
-          ~widen_range_by
-      and fold_result in
-      out, fold_result
-    | `Sort_first ->
-      let%bind order in
-      let compare = order_to_compare order in
-      let (T custom_comparator) = comparator_of_compare ~map_comparator compare in
-      let data =
-        do_sort
-          ~instrumentation:sort_instrumentation
-          data
-          ~map_comparator
-          ~custom_comparator
-      in
-      let%bind filter in
-      let predicate = filter_to_predicate filter in
-      let data =
-        do_filter_sorted ~instrumentation:filter_instrumentation data ~predicate
-      in
-      let fold_result =
-        do_fold
-          ~instrumentation:fold_instrumentation
-          data
-          ~incremental_state
-          ~in_scope:(fun f -> f ())
-          ~fold_action
-      in
-      let%mapn out =
-        do_range_restrict
-          ~key_to_rank_instrumentation
-          ~subrange_by_rank_instrumentation
-          orig_data
-          data
-          ~which_key_range:key_range
-          ~which_rank_range:rank_range
-          ~widen_range_by
-      and fold_result in
-      out, fold_result
+      with_filtered_rows sorted ~f:(fun data ->
+        let fold_result =
+          do_fold
+            ~instrumentation:fold_instrumentation
+            data
+            ~incremental_state
+            ~in_scope:(fun f -> f ())
+            ~fold_action
+        in
+        let%mapn out =
+          do_range_restrict
+            ~key_to_rank_instrumentation
+            ~subrange_by_rank_instrumentation
+            ~rebuild_when_mostly_changed
+            orig_data
+            data
+            ~which_key_range:key_range
+            ~which_rank_range:rank_range
+            ~widen_range_by
+        and fold_result in
+        out, fold_result)
+    in
+    match filter_strategy with
+    | By_predicate { operation_order; predicate = { filter_equal; filter_to_predicate } }
+      ->
+      let filter = with_cutoff filter ~equal:filter_equal in
+      (match operation_order with
+       | `Filter_first ->
+         let%bind filter in
+         let predicate = filter_to_predicate filter in
+         let data = do_filter ~instrumentation:filter_instrumentation data ~predicate in
+         let fold_result =
+           do_fold
+             ~instrumentation:fold_instrumentation
+             (Original data)
+             ~incremental_state
+             ~in_scope:(fun f -> f ())
+             ~fold_action
+         in
+         let%bind order in
+         let compare = order_to_compare order in
+         let (T custom_comparator) = comparator_of_compare ~map_comparator compare in
+         let data =
+           do_sort
+             ~instrumentation:sort_instrumentation
+             ~initial_sort:(initial_sort_for order)
+             data
+             ~map_comparator
+             ~custom_comparator
+         in
+         let%mapn out =
+           do_range_restrict
+             ~key_to_rank_instrumentation
+             ~subrange_by_rank_instrumentation
+             ~rebuild_when_mostly_changed:false
+             orig_data
+             data
+             ~which_key_range:key_range
+             ~which_rank_range:rank_range
+             ~widen_range_by
+         and fold_result in
+         out, fold_result
+       | `Sort_first ->
+         collate_sort_first
+           ~with_filtered_rows:(fun sorted ~f ->
+             let%bind filter in
+             let predicate = filter_to_predicate filter in
+             let data =
+               do_filter_sorted ~instrumentation:filter_instrumentation sorted ~predicate
+             in
+             f data)
+           ~rebuild_when_mostly_changed:false)
+    | Precomputed_subset filtered_rows ->
+      collate_sort_first
+        ~with_filtered_rows:(fun sorted ~f ->
+          let data =
+            do_filter_by_filtered_rows
+              ~instrumentation:filter_instrumentation
+              sorted
+              ~filtered_rows
+          in
+          f data)
+        ~rebuild_when_mostly_changed:true
   in
   { collated; key_rank; fold_result }
 ;;
 
-let collate
-  ?operation_order
-  ?instrumentation
-  ~filter_equal
-  ~order_equal
-  ~filter_to_predicate
-  ~order_to_compare
-  data
-  c
-  =
+let collate ?initial_sort ?instrumentation ~filter ~order_equal ~order_to_compare data c =
   collate_and_maybe_fold
-    ?operation_order
+    ?initial_sort
     ~instrumentation
-    ~filter_equal
+    ~filter
     ~order_equal
-    ~filter_to_predicate
     ~order_to_compare
     ~fold_action:Fold_action.Don't_fold
     data
@@ -727,22 +865,20 @@ let collate
 ;;
 
 let collate_and_fold
-  ?operation_order
+  ?initial_sort
   ?instrumentation
-  ~filter_equal
+  ~filter
   ~order_equal
-  ~filter_to_predicate
   ~order_to_compare
   ~fold
   data
   c
   =
   collate_and_maybe_fold
-    ?operation_order
+    ?initial_sort
     ~instrumentation
-    ~filter_equal
+    ~filter
     ~order_equal
-    ~filter_to_predicate
     ~order_to_compare
     ~fold_action:(Fold_action.Fold fold)
     data
@@ -751,6 +887,7 @@ let collate_and_fold
 
 module With_caching = struct
   module Range_memoize_bucket = Range_memoize_bucket
+  module Filter = Filter.Predicate
 
   let collate_and_maybe_fold__sort_first
     (type k v cmp filter order fold_result w)
@@ -841,6 +978,7 @@ module With_caching = struct
             do_range_restrict
               ~key_to_rank_instrumentation
               ~subrange_by_rank_instrumentation
+              ~rebuild_when_mostly_changed:false
               orig_data
               sorted_filtered
               ~which_key_range:key_range
@@ -878,6 +1016,7 @@ module With_caching = struct
           in_scope (fun () ->
             do_sort
               ~instrumentation:sort_instrumentation
+              ~initial_sort:(fun ~compare arr -> Array.sort arr ~compare)
               data
               ~map_comparator
               ~custom_comparator)
@@ -914,14 +1053,13 @@ module With_caching = struct
 
   let collate__sort_first
     (type k v cmp filter order w)
-    ~filter_equal
+    ~filter:({ filter_equal; filter_to_predicate } : (k, v, filter) Filter.t)
     ~order_equal
     ?order_cache_params
     ?order_filter_cache_params
     ?order_filter_range_cache_params
     ?range_memoize_bucket_size
     ?instrumentation
-    ~(filter_to_predicate : filter -> _)
     ~(order_to_compare : order -> _)
     (data : ((k, v, cmp) Map.t, w) Incremental.t)
     (collate : ((k, filter, order) Collate_params.t, w) Incremental.t)
@@ -944,14 +1082,13 @@ module With_caching = struct
 
   let collate_and_fold__sort_first
     (type k v cmp filter order fold_result w)
-    ~filter_equal
+    ~filter:({ filter_equal; filter_to_predicate } : (k, v, filter) Filter.t)
     ~order_equal
     ?order_cache_params
     ?order_filter_cache_params
     ?order_filter_range_cache_params
     ?range_memoize_bucket_size
     ?instrumentation
-    ~(filter_to_predicate : filter -> _)
     ~(order_to_compare : order -> _)
     ~(fold : (k, v, fold_result) Fold_params.t)
     (data : ((k, v, cmp) Map.t, w) Incremental.t)

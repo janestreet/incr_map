@@ -215,17 +215,18 @@ struct
 end
 
 module%test
-  [@name "[collapse_by] and [collapse_by_loosened_requirements] quickcheck tests"] _ =
+  [@name "[collapse_by] and [collapse_by_loosened_requirements] quickcheck tests"]
+  _ =
 struct
   module Two_ints : sig
-    type t [@@deriving compare, sexp_of]
+    type t [@@deriving compare ~localize, sexp_of]
 
     include Comparator.S with type t := t
 
     val create : int -> int -> t
   end = struct
     module T = struct
-      type t = int * int [@@deriving compare, sexp_of]
+      type t = int * int [@@deriving compare ~localize, sexp_of]
     end
 
     include T

@@ -2,8 +2,8 @@
 
 open! Core
 module Collate_params = Collate_protocol.Collate_params
-module Collated = Collate_protocol.Collated
-module Store_params = Incr_memoize.Store_params
+module (Collated @@ nonportable) = Collate_protocol.Collated
+module (Store_params @@ nonportable) = Incr_memoize.Store_params
 module Compare = Collate_protocol.Compare
 
 module Instrumentation : sig
@@ -19,6 +19,31 @@ module Instrumentation : sig
     (** Invoked at the end when folding back into the resulting data structure *)
     ; sort : Incr_map.Instrumentation.t (** Invoked when the dataset is being sorted *)
     }
+end
+
+module Filter : sig
+  (** The filtering strategy is fixed when [collate] builds its Incremental graph. Changes
+      to [Collate_params.filter] do not change the strategy. *)
+  type ('k, 'v, 'filter, 'cmp, 'w) t
+
+  (** Most callers should use [by_predicate]. When the filter changes, its predicate is
+      applied before or after sorting according to [operation_order], and the collation
+      below that point is rebuilt. This is usually cheap for small-to-medium inputs. *)
+  val by_predicate
+    :  ?operation_order:[ `Filter_first | `Sort_first ]
+         (** default: [`Sort_first]. Use [`Filter_first] only after benchmarking both
+             orders. *)
+    -> filter_equal:('filter -> 'filter -> bool)
+    -> filter_to_predicate:('filter -> (key:'k -> data:'v -> bool) option)
+    -> unit
+    -> ('k, 'v, 'filter, 'cmp, 'w) t
+
+  (** Use [by_precomputed_subset rows] when the caller already maintains an exact filtered
+      subset and wants changes to it applied incrementally. [rows] must contain the same
+      values as the input, and [Collate_params.filter] is ignored. *)
+  val by_precomputed_subset
+    :  (('k, 'v, 'cmp) Map.t, 'w) Incremental.t
+    -> ('k, 'v, 'filter, 'cmp, 'w) t
 end
 
 module Fold : sig
@@ -50,32 +75,42 @@ type ('k, 'v, 'cmp, 'fold_result, 'w) t
     ranges. It can be updated incrementally, but note that filtering & sorting isn't
     really incremental on filter & order since we [bind] to these.
 
-    For sorting & filtering, technically all this function should need is a compare
-    function and a filtering predicate. However, the interface is slightly different: we
-    require users to provide ['filter] and ['order] opaque types in [Collate_params.t],
-    and ways to convert them to predicate & compare here.
-
-    It is done this way for better interaction with [Incr]. We believe that most users
-    would have such types, being simple algebraic data types, anyways. You can always set
-    e.g. [filter_to_predicate=Fn.id], and just pass the functions directly, but be
-    prepared to explore the fascinating world of functions' physical equality. *)
+    [Collate_params.filter] and [Collate_params.order] can change incrementally.
+    [Filter.t] and [Compare.t] specify how to interpret them. *)
 val collate
-  :  ?operation_order:[ `Filter_first | `Sort_first ] (** default: `Sort_first *)
+  :  ?initial_sort:
+       ('order
+        -> compare:(('k * 'v) * 'v -> ('k * 'v) * 'v -> int)
+        -> (('k * 'v) * 'v) array
+        -> unit)
+       (** The sorting implementation used whenever the sort is computed from scratch:
+           once per collation instance, and again on every order change. Incremental
+           updates to an already-sorted collation never use it.
+
+           When the filter uses [`Filter_first], this is also invoked on every filter
+           change, since that requires re-sorting the filtered fields.
+
+           It is called with the current order and the rows as an array of
+           [(key, value), value] elements (treat elements as opaque), and must leave the
+           array sorted exactly as [Array.sort ~compare] (the default) would; [compare] is
+           total and never judges two elements equal. The result is trusted, not verified. *)
   -> ?instrumentation:Instrumentation.t
-  -> filter_equal:('filter -> 'filter -> bool)
+  -> filter:('k, 'v, 'filter, 'cmp, 'w) Filter.t
   -> order_equal:('order -> 'order -> bool)
-  -> filter_to_predicate:('filter -> (key:'k -> data:'v -> bool) option)
   -> order_to_compare:('order -> ('k, 'v, 'cmp) Compare.t)
   -> (('k, 'v, 'cmp) Map.t, 'w) Incremental.t
   -> (('k, 'filter, 'order) Collate_params.t, 'w) Incremental.t
   -> ('k, 'v, 'cmp, unit, 'w) t
 
 val collate_and_fold
-  :  ?operation_order:[ `Filter_first | `Sort_first ] (** default: `Sort_first *)
+  :  ?initial_sort:
+       ('order
+        -> compare:(('k * 'v) * 'v -> ('k * 'v) * 'v -> int)
+        -> (('k * 'v) * 'v) array
+        -> unit) (** See [collate]. *)
   -> ?instrumentation:Instrumentation.t
-  -> filter_equal:('filter -> 'filter -> bool)
+  -> filter:('k, 'v, 'filter, 'cmp, 'w) Filter.t
   -> order_equal:('order -> 'order -> bool)
-  -> filter_to_predicate:('filter -> (key:'k -> data:'v -> bool) option)
   -> order_to_compare:('order -> ('k, 'v, 'cmp) Compare.t)
   -> fold:('k, 'v, 'fold_result) Fold.t
   -> (('k, 'v, 'cmp) Map.t, 'w) Incremental.t
@@ -142,8 +177,19 @@ module (With_caching @@ nonportable) : sig
     include Comparable.S_plain with type t := t
   end
 
+  module Filter : sig
+    type ('k, 'v, 'filter) t
+
+    (** Creates a cacheable predicate-style filter. The cacheable APIs intentionally
+        support more limited filters than the non-cacheable APIs. *)
+    val create
+      :  filter_equal:('filter -> 'filter -> bool)
+      -> filter_to_predicate:('filter -> (key:'k -> data:'v -> bool) option)
+      -> ('k, 'v, 'filter) t
+  end
+
   val collate__sort_first
-    :  filter_equal:('filter -> 'filter -> bool)
+    :  filter:('k, 'v, 'filter) Filter.t
     -> order_equal:('order -> 'order -> bool)
     -> ?order_cache_params:'order Store_params.t (** default: alist of size 10 *)
     -> ?order_filter_cache_params:('order * 'filter) Store_params.t
@@ -153,16 +199,15 @@ module (With_caching @@ nonportable) : sig
          (** default: alist of size 50 *)
     -> ?range_memoize_bucket_size:int
     -> ?instrumentation:Instrumentation.t
-    -> filter_to_predicate:('filter -> (key:'k -> data:'v -> bool) option)
     -> order_to_compare:('order -> ('k, 'v, 'cmp) Compare.t)
     -> (('k, 'v, 'cmp) Map.t, 'w) Incremental.t
     -> (('k, 'filter, 'order) Collate_params.t, 'w) Incremental.t
     -> ('k, 'v, 'cmp, unit, 'w) t
 
-  (** Like [collate__sort_first], but also gives an opportunity to perform a fold over the
-      post-filtered, pre-range-restricted data. *)
+  (** Like [collate__sort_first], with a fold over the filtered rows before range
+      restriction. *)
   val collate_and_fold__sort_first
-    :  filter_equal:('filter -> 'filter -> bool)
+    :  filter:('k, 'v, 'filter) Filter.t
     -> order_equal:('order -> 'order -> bool)
     -> ?order_cache_params:'order Store_params.t (** default: alist of size 10 *)
     -> ?order_filter_cache_params:('order * 'filter) Store_params.t
@@ -172,7 +217,6 @@ module (With_caching @@ nonportable) : sig
          (** default: alist of size 50 *)
     -> ?range_memoize_bucket_size:int
     -> ?instrumentation:Instrumentation.t
-    -> filter_to_predicate:('filter -> (key:'k -> data:'v -> bool) option)
     -> order_to_compare:('order -> ('k, 'v, 'cmp) Compare.t)
     -> fold:('k, 'v, 'fold_result) Fold.t
     -> (('k, 'v, 'cmp) Map.t, 'w) Incremental.t

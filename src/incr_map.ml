@@ -1454,7 +1454,7 @@ module Generic = struct
     | Incl of 'a
     | Excl of 'a
     | Unbounded
-  [@@deriving equal]
+  [@@deriving equal ~localize]
 
   let subrange
     (type k v cmp state_witness)
@@ -2082,6 +2082,9 @@ module Generic = struct
     type ('v, 'w) entry =
       { mutable saved_value : 'v option
       ; node : ('v option, 'w) Incremental.Expert.Node.t
+      ; (* [Some _] iff this entry is currently in [lookup_entries] (i.e. its node is
+           observable). *)
+        mutable lookup_elt : ('v, 'w) entry Bag.Elt.t option
       }
 
     let update_entry entry value =
@@ -2091,9 +2094,8 @@ module Generic = struct
 
     type ('k, 'v, 'cmp, 'w) t =
       { mutable saved_map : ('k, 'v, 'cmp) Map.t
-          (* We may have multiple entries per key if nodes become necessary again after
-             being removed. *)
-      ; mutable lookup_entries : ('k, ('v, 'w) entry list, 'cmp) Map.t
+      ; (* We may have multiple entries per key: see [Test_lookup_duplicates]. *)
+        mutable lookup_entries : ('k, ('v, 'w) entry Bag.t, 'cmp) Map.t
       ; updater_node : (unit, 'w) Incremental.t
       ; scope : 'w Incremental.Scope.t
       }
@@ -2124,13 +2126,15 @@ module Generic = struct
                    ~data_equal
                    ~init:()
                    ~f:(fun () (key, changed_value) ->
-                     let entries = Map.find_multi self.lookup_entries key in
-                     List.iter entries ~f:(fun entry ->
-                       update_entry
-                         entry
-                         (match changed_value with
-                          | `Left _ -> None
-                          | `Right new_value | `Unequal (_, new_value) -> Some new_value)));
+                     match Map.find self.lookup_entries key with
+                     | None -> ()
+                     | Some entries ->
+                       Bag.iter entries ~f:(fun entry ->
+                         update_entry
+                           entry
+                           (match changed_value with
+                            | `Left _ -> None
+                            | `Right new_value | `Unequal (_, new_value) -> Some new_value)));
                  self.saved_map <- input_map))
            in
            let empty_map = Map.empty comparator in
@@ -2145,29 +2149,27 @@ module Generic = struct
 
     let[@cold] slow_path_link_entry t entry ~key ~is_now_observable =
       let (lazy entry) = entry in
-      let current_entries = Map.find_multi t.lookup_entries key in
-      let is_linked = List.exists current_entries ~f:(phys_equal entry) in
-      if Bool.equal is_linked is_now_observable
-      then ()
-      else if is_now_observable
-      then
-        t.lookup_entries
-        <- Map.update t.lookup_entries key ~f:(function
-             | Some (other_entry :: _ as other_entries) ->
-               (* Update this entry's value to be current. *)
-               update_entry entry other_entry.saved_value;
-               entry :: other_entries
-             | None | Some [] ->
-               update_entry entry (Map.find t.saved_map key);
-               [ entry ])
-      else (
-        let new_entries =
-          List.filter current_entries ~f:(fun x -> not (phys_equal entry x))
+      match entry.lookup_elt, is_now_observable with
+      | Some _, true | None, false -> ()
+      | None, true ->
+        let entries =
+          match Map.find t.lookup_entries key with
+          | Some entries -> entries
+          | None ->
+            let entries = Bag.create () in
+            t.lookup_entries <- Map.set t.lookup_entries ~key ~data:entries;
+            entries
         in
-        t.lookup_entries
-        <- (if List.is_empty new_entries
-            then Map.remove t.lookup_entries key
-            else Map.set t.lookup_entries ~key ~data:new_entries))
+        (* Update this entry's value to be current. *)
+        (match Bag.choose entries with
+         | Some other_elt -> update_entry entry (Bag.Elt.value other_elt).saved_value
+         | None -> update_entry entry (Map.find t.saved_map key));
+        entry.lookup_elt <- Some (Bag.add entries entry)
+      | Some elt, false ->
+        entry.lookup_elt <- None;
+        let entries = Map.find_exn t.lookup_entries key in
+        Bag.remove entries elt;
+        if Bag.is_empty entries then t.lookup_entries <- Map.remove t.lookup_entries key
     ;;
 
     let[@cold] slow_path_create_node t key =
@@ -2181,24 +2183,30 @@ module Generic = struct
                   incremental_state
                   (fun () -> (force entry).saved_value)
                   ~on_observability_change:(slow_path_link_entry t entry ~key)
+            ; lookup_elt = None
             }
         in
         let (lazy entry) = entry in
         Incremental.Expert.Node.add_dependency
           entry.node
           (Incremental.Expert.Dependency.create t.updater_node);
-        Incremental.Expert.Node.watch entry.node)
+        entry)
     ;;
 
     let find t key =
-      match Map.find_multi t.lookup_entries key with
-      | entry :: _ -> Incremental.Expert.Node.watch entry.node
-      | [] -> slow_path_create_node t key
+      let linked_entry =
+        match Map.find t.lookup_entries key with
+        | None -> None
+        | Some entries -> Option.map (Bag.choose entries) ~f:Bag.Elt.value
+      in
+      match linked_entry with
+      | Some entry -> Incremental.Expert.Node.watch entry.node
+      | None -> Incremental.Expert.Node.watch (slow_path_create_node t key).node
     ;;
 
     module For_debug = struct
       let[@cold] sexp_of_entry sexp_of_value entry =
-        let { saved_value; node } = entry in
+        let { saved_value; node; lookup_elt = _ } = entry in
         let node = Incremental.Expert.Node.watch node in
         [%sexp
           { saved_value : value option
@@ -2221,8 +2229,8 @@ module Generic = struct
             let actual_value, entries =
               match data with
               | `Left x -> Some x, []
-              | `Right y -> None, y
-              | `Both (x, y) -> Some x, y
+              | `Right y -> None, Bag.to_list y
+              | `Both (x, y) -> Some x, Bag.to_list y
             in
             Some
               [%sexp

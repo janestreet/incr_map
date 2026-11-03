@@ -2,7 +2,7 @@ open! Core
 module Collate_params = Collate_params
 module Collated = Collated
 
-module Compare : sig
+module Compare : sig @@ portable
   (** Note: [Unchanged] and [Reversed] is with respect to ['cmp]. *)
   type ('k, 'v, 'cmp) t =
     | Unchanged

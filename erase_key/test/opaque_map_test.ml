@@ -3,7 +3,7 @@ module Incr = Incr_map_test.Import.Incr
 module U = Incr_map_test.Rand_map_helper
 
 module Out = struct
-  type t = (int * float) list [@@deriving compare, sexp, equal]
+  type t = (int * float) list [@@deriving compare ~localize, sexp, equal ~localize]
 end
 
 let check_invariants input_map derived_map =
@@ -296,4 +296,35 @@ let%expect_test "of_sequence is equivalent to of_list" =
   print_s [%sexp (from_seq : string Opaque_map.t)];
   [%expect {| ((0 a) (100 b) (200 c)) |}];
   assert ([%equal: string Opaque_map.t] from_list from_seq)
+;;
+
+let%expect_test "adaptive rebuild for large key-set changes; patch for sparse updates" =
+  let map_of_range start length =
+    Int.Map.of_alist_exn (List.init length ~f:(fun i -> start + i, ()))
+  in
+  let input = Incr.Var.create (map_of_range 0 3000) in
+  let output =
+    Opaque_map.erase_key_incrementally
+      ~rebuild_when_mostly_changed:true
+      (Incr.Var.watch input)
+      ~get:(fun ~key ~data:() -> key)
+    |> Incr.observe
+  in
+  let show () =
+    Incr.stabilize ();
+    let output = Incr.Observer.value_exn output in
+    print_s
+      [%message
+        (Map.length output : int)
+          ~first:(Map.min_elt output : (Opaque_map.Key.t * int) option)
+          ~last:(Map.max_elt output : (Opaque_map.Key.t * int) option)]
+  in
+  show ();
+  [%expect {| (("Map.length output" 3000) (first ((0 0))) (last ((299900 2999)))) |}];
+  Incr.Var.set input (map_of_range 10_000 3000);
+  show ();
+  [%expect {| (("Map.length output" 3000) (first ((0 10000))) (last ((299900 12999)))) |}];
+  Incr.Var.set input (Map.set (Incr.Var.value input) ~key:20_000 ~data:());
+  show ();
+  [%expect {| (("Map.length output" 3001) (first ((0 10000))) (last ((300000 20000)))) |}]
 ;;

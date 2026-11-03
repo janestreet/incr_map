@@ -16,9 +16,12 @@ let test_rank_range ~data ~rank_range =
   in
   let collated =
     Incr_map_collate.collate
-      ~filter_equal:Unit.equal
+      ~filter:
+        (Incr_map_collate.Filter.by_predicate
+           ~filter_equal:Unit.equal
+           ~filter_to_predicate:(fun () -> None)
+           ())
       ~order_equal:Unit.equal
-      ~filter_to_predicate:(fun () -> None)
       ~order_to_compare:(fun () -> Compare.Unchanged)
       (Incr.Var.watch map_var)
       (Incr.Var.watch collate_params)

@@ -18,22 +18,26 @@ module Key = struct
   end
 end
 
-type 'a t = 'a Map.M(Key).t [@@deriving sexp, compare, equal, bin_io]
+type 'a t = 'a Map.M(Key).t [@@deriving sexp, compare ~localize, equal ~localize, bin_io]
 
 module Stable = struct
   module V1 = struct
     include%template
       Comparable.Stable.V1.With_stable_witness.Make [@mode portable] (struct
-        type t = Bignum.Stable.V3.t [@@deriving bin_io, sexp, compare, stable_witness]
+        type t = Bignum.Stable.V3.t
+        [@@deriving bin_io, sexp, compare ~localize, stable_witness]
+
         type comparator_witness = Bignum.comparator_witness
 
         let comparator = Bignum.comparator
       end)
 
     type 'a t = 'a Map.t
-    [@@deriving sexp, bin_io, compare, diff ~stable_version:1, stable_witness]
+    [@@deriving sexp, bin_io, compare ~localize, diff ~stable_version:1, stable_witness]
 
-    let equal equal_v = Core.Map.equal equal_v
+    let%template[@mode m = (local, global)] equal equal_v =
+      (Core.Map.equal [@mode m]) equal_v
+    ;;
 
     module Diff = struct
       include Diff
@@ -141,6 +145,7 @@ let key_between_bounds ~prev ~next =
 let erase_key_incrementally
   (type key data res cmp)
   ?data_equal
+  ?(rebuild_when_mostly_changed = false)
   (map : ((key, data, cmp) Map.t, 'w) Incremental.t)
   ~(get : key:key -> data:data -> res)
   : (res t, 'incr_witness) Incremental.t
@@ -229,6 +234,44 @@ let erase_key_incrementally
       { acc with removals = []; additions = [] }
     ;;
 
+    let rebuild_with_changes acc =
+      let surviving = List.fold acc.removals ~init:acc.key_to_bignum ~f:Map.remove in
+      let surviving_results =
+        Map.map surviving ~f:(fun bignum -> Map.find_exn acc.out bignum)
+      in
+      let addition_results =
+        List.map acc.additions ~f:(fun (key, data) -> key, get ~key ~data)
+        |> Map.of_alist_exn acc.comparator
+      in
+      let all =
+        Map.merge_skewed
+          surviving_results
+          addition_results
+          ~combine:(fun ~key:_ _ addition -> addition)
+        |> Map.to_alist
+        |> Array.of_list
+      in
+      let len = Array.length all in
+      let key_to_bignum =
+        Map.of_increasing_iterator_unchecked acc.comparator ~len ~f:(fun i ->
+          let key, _ = all.(i) in
+          key, Bignum.(of_int i * separation))
+      in
+      let out =
+        Map.of_increasing_iterator_unchecked (module Bignum) ~len ~f:(fun i ->
+          let _, result = all.(i) in
+          Bignum.(of_int i * separation), result)
+      in
+      of_maps acc.comparator ~key_to_bignum ~out
+    ;;
+
+    let has_mostly_changed acc =
+      let open Int.O in
+      let num_changes = List.length acc.additions + List.length acc.removals in
+      let num_survivors = Map.length acc.key_to_bignum - List.length acc.removals in
+      num_changes > num_survivors
+    ;;
+
     let rebalance acc =
       let fresh = empty acc.comparator in
       let i = ref zero in
@@ -247,7 +290,11 @@ let erase_key_incrementally
     ;;
 
     let finalize acc =
-      let acc = process_removals_and_additions acc in
+      let acc =
+        if rebuild_when_mostly_changed && has_mostly_changed acc
+        then rebuild_with_changes acc
+        else process_removals_and_additions acc
+      in
       if acc.rebalance_necessary then rebalance acc else acc
     ;;
   end
