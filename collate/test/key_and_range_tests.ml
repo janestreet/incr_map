@@ -30,9 +30,12 @@ let set_collate ?rank_range ?key_range ?widen_range_by t =
 
 let do_collate input collate =
   Incr_map_collate.collate
-    ~filter_to_predicate:(fun () -> None)
+    ~filter:
+      (Incr_map_collate.Filter.by_predicate
+         ~filter_equal:Filter.equal
+         ~filter_to_predicate:(fun () -> None)
+         ())
     ~order_to_compare:(fun () -> Compare.Unchanged)
-    ~filter_equal:Filter.equal
     ~order_equal:Order.equal
     input
     collate

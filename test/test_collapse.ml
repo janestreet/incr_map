@@ -215,7 +215,8 @@ struct
 end
 
 module%test
-  [@name "[collapse_by] and [collapse_by_loosened_requirements] quickcheck tests"] _ =
+  [@name "[collapse_by] and [collapse_by_loosened_requirements] quickcheck tests"]
+  _ =
 struct
   module Two_ints : sig
     type t [@@deriving compare, sexp_of]

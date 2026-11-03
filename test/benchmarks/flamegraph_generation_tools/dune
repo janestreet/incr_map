@@ -3,4 +3,4 @@
  (names html_table)
  (libraries core_unix.command_unix core incr_map_benchmarks)
  (preprocess
-  (pps ppx_jane)))
+  (pps ppx_jane -compare-require-explicit-locality)))

@@ -367,7 +367,7 @@ module Stable = struct
     module type Concrete =
       Collated_intf.Concrete with type ('k, 'v) parametrized = ('k, 'v) Stable.V1.t
 
-    module%template.portable Make_concrete
+    module Make_concrete
         (Key : Collated_intf.Bin_comp_sexp)
         (Value : Collated_intf.Bin_comp_sexp) =
     struct

@@ -15,9 +15,12 @@ let%expect_test "From_end with empty map" =
   in
   let collated =
     Incr_map_collate.collate
-      ~filter_equal:Unit.equal
+      ~filter:
+        (Incr_map_collate.Filter.by_predicate
+           ~filter_equal:Unit.equal
+           ~filter_to_predicate:(fun () -> None)
+           ())
       ~order_equal:Unit.equal
-      ~filter_to_predicate:(fun () -> None)
       ~order_to_compare:(fun () -> Compare.Unchanged)
       (Incr.Var.watch map)
       (Incr.Var.watch collate_params)
@@ -55,9 +58,12 @@ let%expect_test "From_end with small map" =
   in
   let collated =
     Incr_map_collate.collate
-      ~filter_equal:Unit.equal
+      ~filter:
+        (Incr_map_collate.Filter.by_predicate
+           ~filter_equal:Unit.equal
+           ~filter_to_predicate:(fun () -> None)
+           ())
       ~order_equal:Unit.equal
-      ~filter_to_predicate:(fun () -> None)
       ~order_to_compare:(fun () -> Compare.Unchanged)
       (Incr.Var.watch map)
       (Incr.Var.watch collate_params)
@@ -100,9 +106,12 @@ let%expect_test "Bug 2 fix: Correct num_before_range for non-existent keys" =
   in
   let collated1 =
     Incr_map_collate.collate
-      ~filter_equal:Unit.equal
+      ~filter:
+        (Incr_map_collate.Filter.by_predicate
+           ~filter_equal:Unit.equal
+           ~filter_to_predicate:(fun () -> None)
+           ())
       ~order_equal:Unit.equal
-      ~filter_to_predicate:(fun () -> None)
       ~order_to_compare:(fun () -> Compare.Unchanged)
       (Incr.Var.watch map)
       (Incr.Var.watch collate_params1)
@@ -128,9 +137,12 @@ let%expect_test "Bug 2 fix: Correct num_before_range for non-existent keys" =
   in
   let collated2 =
     Incr_map_collate.collate
-      ~filter_equal:Unit.equal
+      ~filter:
+        (Incr_map_collate.Filter.by_predicate
+           ~filter_equal:Unit.equal
+           ~filter_to_predicate:(fun () -> None)
+           ())
       ~order_equal:Unit.equal
-      ~filter_to_predicate:(fun () -> None)
       ~order_to_compare:(fun () -> Compare.Unchanged)
       (Incr.Var.watch map)
       (Incr.Var.watch collate_params2)

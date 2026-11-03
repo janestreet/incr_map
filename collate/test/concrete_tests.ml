@@ -56,10 +56,13 @@ let modify_map t ~f = Incr.Var.set t.map (f (Incr.Var.value t.map))
 
 let do_collate_default ?operation_order input collate =
   Incr_map_collate.collate
-    ?operation_order
-    ~filter_to_predicate:Filter.to_predicate
+    ~filter:
+      (Incr_map_collate.Filter.by_predicate
+         ?operation_order
+         ~filter_equal:Filter.equal
+         ~filter_to_predicate:Filter.to_predicate
+         ())
     ~order_to_compare:Order.to_compare
-    ~filter_equal:Filter.equal
     ~order_equal:Order.equal
     input
     collate

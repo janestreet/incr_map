@@ -124,10 +124,13 @@ let set_collate ?filter ?rank_range ?key_range ?order t =
 
 let do_collate_default ?operation_order input collate =
   Incr_map_collate.collate
-    ?operation_order
-    ~filter_to_predicate:Filter.to_predicate
+    ~filter:
+      (Incr_map_collate.Filter.by_predicate
+         ?operation_order
+         ~filter_equal:Filter.equal
+         ~filter_to_predicate:Filter.to_predicate
+         ())
     ~order_to_compare:Order.to_compare
-    ~filter_equal:Filter.equal
     ~order_equal:Order.equal
     input
     collate
@@ -975,12 +978,17 @@ let%expect_test "instrumentation: every instrumented stage gets hit once" =
     ; subrange_by_rank = instrument "subrange_by_rank"
     }
   in
-  let do_collate =
+  let do_collate ?operation_order:_ =
     Incr_map_collate.collate_and_fold
+      ?initial_sort:None
       ~instrumentation
-      ~filter_to_predicate:Filter.to_predicate
+      ~filter:
+        (Incr_map_collate.Filter.by_predicate
+           ~operation_order:`Sort_first
+           ~filter_equal:Filter.equal
+           ~filter_to_predicate:Filter.to_predicate
+           ())
       ~order_to_compare:Order.to_compare
-      ~filter_equal:Filter.equal
       ~order_equal:Order.equal
       ~fold:
         (Fold.create
@@ -992,7 +1000,6 @@ let%expect_test "instrumentation: every instrumented stage gets hit once" =
   let (_ : t) =
     init_test
       ~do_collate
-      ~operation_order:`Sort_first
       ~order:Order.By_price
       ~filter:Filter.True
       ~key_range:(From "VOD")
@@ -1079,9 +1086,11 @@ module%test [@name "new API"] _ = struct
            ~max_size:order_filter_range_cache_size)
     in
     Incr_map_collate.With_caching.collate__sort_first
-      ~filter_to_predicate:Filter.to_predicate
+      ~filter:
+        (Incr_map_collate.With_caching.Filter.create
+           ~filter_equal:Filter.equal
+           ~filter_to_predicate:Filter.to_predicate)
       ~order_to_compare:Order.to_compare
-      ~filter_equal:Filter.equal
       ~order_equal:Order.equal
       ~range_memoize_bucket_size:1
       ~order_cache_params

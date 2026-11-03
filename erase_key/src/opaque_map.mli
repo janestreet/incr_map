@@ -3,7 +3,7 @@ open! Core
 module Key : sig
   type t [@@deriving sexp, bin_io]
 
-  include Comparable.S [@mode portable] with type t := t
+  include Comparable.S with type t := t
 
   val to_string : t -> string
   val zero : t
@@ -23,6 +23,11 @@ include Diffable.S1 with type 'a t := 'a t
     good performance around insertion and rebalancing. *)
 val erase_key_incrementally
   :  ?data_equal:('data -> 'data -> bool)
+  -> ?rebuild_when_mostly_changed:bool
+       (** Whether to fully rebuild the map when there are many insertions and removals.
+           This can improve performance in scenarios like inverting a filter condition,
+           but it can result in more frequent opaque key reassignment, leading to larger
+           diffs. *)
   -> (('key, 'data, _) Map.t, 'w) Incremental.t
   -> get:(key:'key -> data:'data -> 'a)
        (** Make the result value from the key & data of the original map. Most of the time

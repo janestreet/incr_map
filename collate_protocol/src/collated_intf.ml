@@ -58,7 +58,7 @@ module type Bin_comp_sexp = sig
   type t [@@deriving bin_io, sexp, compare, equal]
 end
 
-module type%template [@modality p = (nonportable, portable)] Concrete = sig
+module type Concrete = sig
   module Key : Bin_comp_sexp
   module Value : Bin_comp_sexp
 
@@ -116,15 +116,13 @@ module type Collated = sig
       (** The old [Concrete] / [Legacy_diffable] is only supported on Stable.V1 *)
       module type Concrete = Concrete with type ('k, 'v) parametrized = ('k, 'v) t
 
-      module%template
-        [@modality p = (nonportable, portable)] Make_concrete
+      module Make_concrete
           (Key : sig
              include Bin_comp_sexp
            end)
           (Value : sig
              include Bin_comp_sexp
-           end) :
-        Concrete [@modality p] with type Key.t = Key.t and type Value.t = Value.t
+           end) : Concrete with type Key.t = Key.t and type Value.t = Value.t
     end
 
     module V2 : sig
